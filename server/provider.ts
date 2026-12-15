@@ -2,15 +2,29 @@
  * Provider registration: `dsh acp` behind Paseo's ACP connector, with dsh-tui style
  * permission modes (process restart + session resume) and this provider's slash commands.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
-import type { ProviderCatalog, ProviderRegistration, ProviderStatus } from "@getpaseo/plugin/server/provider";
+import { runAcpProvider, type AcpConnector, type AcpTransformer } from "@getpaseo/plugin/server/acp";
+import type {
+  ProviderCatalog,
+  ProviderConnection,
+  ProviderEvent,
+  ProviderRegistration,
+  ProviderStatus,
+} from "@getpaseo/plugin/server/provider";
 
 import { DshTransport } from "./transport";
 
 const execFileAsync = promisify(execFile);
+
+interface SessionOpenHint {
+  sessionId: string;
+  mode?: string;
+  transport: DshTransport | null;
+  opened: boolean;
+}
 
 function dshBinary(): string {
   const configured = process.env.DSH_BIN?.trim();
@@ -92,31 +106,122 @@ async function probe(): Promise<ProviderStatus> {
 }
 
 export function createDshProvider(): ProviderRegistration {
-  const base = runAcpProvider({
-    id: PROVIDER_ID,
-    label: PROVIDER_LABEL,
-    description:
-      "DeepSeek Harness (dsh acp) with dsh-tui permission modes: read-only / workspace-write / full access, /permission, /effort, /model, /status, /cost, /compact, /clear and /help in the composer, and inline images when the ACP route declares them.",
-    icon: "assets/icon.svg",
-    catalogRefresh: "on_demand",
-    acpOptions: {
-      // The first connection may restart `dsh acp` once to verify an image-capable route
-      // before answering `initialize`; Paseo's 10s default is tight for two cold starts.
-      startupTimeoutMs: 30_000,
-      // This transport publishes the command inventory itself; wait for it so the first
-      // command palette render already has the list.
-      waitForInitialCommands: true,
-      initialCommandsTimeoutMs: 2_000,
-      // dsh settles a cancelled turn quickly, but a SIGTERM restart needs a little room.
-      interruptGraceMs: 10_000,
-      interruptKillGraceMs: 2_000,
-    },
-    transformers,
-    connector: () => new DshTransport().stream(),
-  });
+  const buildAcpProvider = (connector: AcpConnector) =>
+    runAcpProvider({
+      id: PROVIDER_ID,
+      label: PROVIDER_LABEL,
+      description:
+        "DeepSeek Harness (dsh acp) with dsh-tui permission modes: read-only / workspace-write / full access, /permission, /effort, /model, /status, /cost, /compact, /clear and /help in the composer, and inline images when the ACP route declares them.",
+      icon: "assets/icon.svg",
+      catalogRefresh: "on_demand",
+      acpOptions: {
+        // The first connection may restart `dsh acp` once to verify an image-capable route
+        // before answering `initialize`; Paseo's 10s default is tight for two cold starts.
+        startupTimeoutMs: 30_000,
+        // This transport publishes the command inventory itself; wait for it so the first
+        // command palette render already has the list.
+        waitForInitialCommands: true,
+        initialCommandsTimeoutMs: 2_000,
+        // dsh settles a cancelled turn quickly, but a SIGTERM restart needs a little room.
+        interruptGraceMs: 10_000,
+        interruptKillGraceMs: 2_000,
+      },
+      transformers,
+      connector,
+    });
+  const base = buildAcpProvider(() => new DshTransport().stream());
+
+  const connect: ProviderRegistration["connect"] = async (request) => {
+    const hints = new AsyncLocalStorage<SessionOpenHint>();
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const hintsBySession = new Map<string, SessionOpenHint>();
+
+    const registration = buildAcpProvider(() => {
+      const hint = hints.getStore();
+      const transport = new DshTransport({
+        initialMode: hint?.mode,
+        onNativeSessionChange: (nativeSessionId) => {
+          if (!hint || hint.opened !== true || hint.transport !== transport) {
+            return;
+          }
+          const persistence = { version: 1, data: { sessionId: nativeSessionId } };
+          for (const listener of [...listeners]) {
+            listener({ type: "session.persistence", sessionId: hint.sessionId, persistence });
+          }
+        },
+      });
+      if (hint) {
+        hint.transport = transport;
+      }
+      return transport.stream();
+    });
+    const connection = await registration.connect(request);
+    const unsubscribe = connection.onEvent((event) => {
+      let next = event;
+      if (event.type === "session.opened") {
+        const hint = hintsBySession.get(event.sessionId);
+        if (hint) {
+          hint.opened = true;
+          const nativeId = hint.transport?.currentNativeSessionId() ?? null;
+          const data = event.persistence?.data;
+          if (
+            nativeId !== null &&
+            event.persistence !== undefined &&
+            data !== null &&
+            typeof data === "object" &&
+            !Array.isArray(data) &&
+            typeof (data as Record<string, unknown>).sessionId === "string" &&
+            (data as Record<string, unknown>).sessionId !== nativeId
+          ) {
+            next = {
+              ...event,
+              persistence: {
+                version: event.persistence.version,
+                data: { ...(data as Record<string, unknown>), sessionId: nativeId },
+              },
+            };
+          }
+        }
+      }
+      for (const listener of [...listeners]) {
+        listener(next);
+      }
+    });
+    const wrapped: ProviderConnection = {
+      version: connection.version,
+      capabilities: connection.capabilities,
+      send: (input) => {
+        if (input.type === "session.open") {
+          const hint: SessionOpenHint = {
+            sessionId: input.sessionId,
+            mode: input.config.mode,
+            transport: null,
+            opened: false,
+          };
+          hintsBySession.set(input.sessionId, hint);
+          return hints.run(hint, () => connection.send(input));
+        }
+        return connection.send(input);
+      },
+      onEvent: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      async close() {
+        unsubscribe();
+        listeners.clear();
+        hintsBySession.clear();
+        await connection.close();
+      },
+    };
+    return wrapped;
+  };
 
   return {
     ...base,
+    connect,
     // No `command` on the registration: the transport owns the child process and needs to
     // restart it per permission mode, which a fixed launch command cannot express.
     status: probe,

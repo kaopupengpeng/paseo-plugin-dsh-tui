@@ -27,10 +27,12 @@ Paseo 通过 ACP 与 `dsh` 进程通信。插件负责这个子进程：启动 `
 和 `/help`。模型与 reasoning effort 同时出现在 Paseo 常规选择器里，因为写入的就是
 DSH 自己的配置项。
 
-数据与权限：插件不发起网络请求，不上报遥测，也不存储任何数据。提示词与工具结果经
+数据与权限：插件不发起网络请求，不上报遥测；只在
+`~/.paseo/plugin-data/paseo-dsh-tui/session-aliases.json` 保存会话 ID 别名，用于权限档位
+重建原生会话后仍能按 Paseo 认识的 ID 恢复。提示词与工具结果经
 `dsh` 进程发往该 DSH 安装里配置的模型路由，图片也走同一条链路。插件启动的 `dsh` 进程
 继承 daemon 的环境变量，这是它拿到自己凭据的途径；插件本身不读取凭据。每个 agent
-会话对应一个 `dsh` 进程；只有在首个用户回合之前选择权限档位、或 profile 的 ACP 路由
+会话对应一个 `dsh` 进程；只有在会话打开后、首个用户回合之前改动权限档位，或 profile 的 ACP 路由
 不支持图片需要验证一条支持图片的路由时，才会重启该进程（验证失败后会冷却十分钟再
 重试）。验证会在临时目录里留一个小
 `--patch` 文件，插件卸载时删除；DSH 自己的配置文件不会被修改。Paseo 查询 provider
@@ -38,8 +40,9 @@ DSH 自己的配置项。
 会话日志保存在 DSH 自己的存储里。
 
 限制：会话已有用户回合后不能再改权限档位，因为 DSH 会把策略写进会话日志；插件会明确
-报错而不是假装生效。DSH 不提供 `session/load`，所以 Paseo 显示 `Persistence: false`，
-daemon 或插件重启后 agent 不会自动重开。`/compact`、`/plan`、`/goal`、`/feedback`
+报错而不是假装生效。DSH 实现的是 `session/resume` 而非 `session/load`，插件对 Paseo
+声明 `loadSession` 并把 `session/load` 映射到 `session/resume`；恢复时 DSH 不回放旧
+对话记录，时间线由 Paseo 自己的持久化提供。`/compact`、`/plan`、`/goal`、`/feedback`
 在 ACP 上没有通道。reasoning effort 的可选值随所选模型变化。图片能力取决于 ACP 路由和
 当前 model：`/model`（或 Paseo 的模型选择器）切到不声明 image 输入的模型后，图片会在
 对话里被拒并给出解释。profile 里没有任何支持图片的路由时，provider 保持纯文本。
