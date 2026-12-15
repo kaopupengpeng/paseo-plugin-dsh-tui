@@ -88,7 +88,9 @@ fallthrough.
 
 ## Configuration
 
-Optional overrides in `~/.paseo/config.json`, keyed by the provider id `dsh-tui`:
+Optional overrides in `~/.paseo/config.json`, keyed by the provider id `dsh-tui`. The
+ids below come from one deployment's DSH profile; use whatever your `dsh` reports
+(`paseo provider models dsh-tui`):
 
 ```json
 "agents": { "providers": { "dsh-tui": {
