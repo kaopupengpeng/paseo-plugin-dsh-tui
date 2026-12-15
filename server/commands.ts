@@ -29,6 +29,12 @@ export interface CommandContext {
   switchPermission(value: string): Promise<void>;
   configOptions(): readonly AcpConfigOption[];
   setConfigOption(configId: string, value: string): Promise<void>;
+  imageSupport(): {
+    advertised: boolean | null;
+    route: string | null;
+    source: string | null;
+    attempted: string | null;
+  };
   sessionInfo(): { sessionId: string | null; cwd: string | null; usage: { used: number; size: number } };
 }
 
@@ -69,12 +75,37 @@ function currentModel(option: AcpConfigOption | undefined): string {
   return match?.name ?? String(option.currentValue ?? "unknown");
 }
 
+/** Human-readable label of the selected model, for `/status` and error notices. */
+export function currentModelLabel(configOptions: readonly AcpConfigOption[]): string {
+  return currentModel(selectOption(configOptions));
+}
+
 function usageLine(usage: { used: number; size: number }): string {
   if (!usage.size) {
     return "context usage: not reported yet";
   }
   const percent = ((usage.used / usage.size) * 100).toFixed(1);
   return `context: ${usage.used.toLocaleString()} / ${usage.size.toLocaleString()} tokens (${percent}%)`;
+}
+
+function imageLine(image: {
+  advertised: boolean | null;
+  route: string | null;
+  source: string | null;
+  attempted: string | null;
+}): string {
+  if (image.advertised === true) {
+    if (image.route === null) {
+      return "on — profile 的 ACP 路由本身声明了 image；会话所选 model 仍需声明 image 输入";
+    }
+    const source = image.source === null ? "" : `（overlay: ${image.source}）`;
+    return `on — ACP 路由 \`${image.route}\`${source}；会话所选 model 仍需声明 image 输入`;
+  }
+  if (image.advertised === false) {
+    const tried = image.attempted === null ? "" : `，\`${image.attempted}\` 也试过`;
+    return `off — profile 的 ACP 路由没有声明 image${tried}；用 DSH_ACP_PROVIDER + DSH_ACP_MODEL 指定支持图片的路由，或让 profile 的 agent-default-model 指向它`;
+  }
+  return "unknown — 尚未 initialize";
 }
 
 async function setModel(args: string, context: CommandContext): Promise<string> {
@@ -161,6 +192,7 @@ function status(context: CommandContext): string {
     `| permission | \`${context.permissionModeId()}\` |`,
     `| model | \`${currentModel(model)}\` |`,
     `| effort | \`${currentEffort?.value ?? effort?.currentValue ?? "n/a"}\` |`,
+    `| images | ${imageLine(context.imageSupport())} |`,
     `| session | \`${info.sessionId ?? "未建立"}\` |`,
     `| cwd | \`${info.cwd ?? "unknown"}\` |`,
     `| ${usageLine(info.usage)} | |`,

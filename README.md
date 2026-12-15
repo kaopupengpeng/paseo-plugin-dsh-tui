@@ -1,8 +1,8 @@
 # paseo-plugin-dsh-tui
 
 [Paseo](https://paseo.sh) provider for **DeepSeek Harness** (`dsh acp`): the DSH agent
-shows up in Paseo's Providers list, with dsh-tui style permission modes and slash
-commands in the composer.
+shows up in Paseo's Providers list, with dsh-tui style permission modes, slash commands
+and inline image input in the composer.
 
 Paseo already runs any ACP CLI through `agents.providers.<id>.extends: "acp"`. This
 plugin exists for the parts plain ACP mode cannot express:
@@ -20,6 +20,12 @@ plugin exists for the parts plain ACP mode cannot express:
    `/text` to the model verbatim. The transport advertises this provider's command
    inventory after `session/new` and intercepts the matching prompts, answering them
    with real ACP config writes or an explanation.
+4. **Inline images.** `dsh-acp` settles `promptCapabilities.image` once, at `initialize`,
+   from the route its `acp` row composes. Paseo only offers attachments when that answer
+   says yes, and DSH refuses image blocks it never advertised — so the shipped
+   `deepseek-official/deepseek-v4-flash` pin made the whole provider look text-only. The
+   transport checks the child's `initialize` and re-initializes once against a route that
+   declares image input, keeping it only after the retry confirms it. See [Images](#images).
 
 ## Install
 
@@ -43,7 +49,7 @@ paseo provider diagnostic dsh-tui     # dsh version, model count, ready
 ```
 
 Requirements: Paseo >= 0.20.0 and `dsh` on `PATH` (`dsh --version` should print
-0.2.x). Override the binary with `DSH_BIN`.
+0.2.x or newer). Override the binary with `DSH_BIN`.
 
 ## Use
 
@@ -68,8 +74,47 @@ CLI equivalents:
 
 ```sh
 paseo run --provider dsh-tui --mode read-only --title "triage" "..."
+paseo run --provider dsh-tui --image screenshot.png "这张截图里的报错是什么？"
 paseo send <agent> "/permission status"
 ```
+
+## Images
+
+Attach or paste an image in the composer and DSH receives it as an ACP image block: it
+stores the pixels in its own attachment store and sends them to the model together with
+the prompt. Two things have to line up:
+
+1. The connection advertises `promptCapabilities.image`. Paseo derives its `prompt.image`
+   capability from that single `initialize` answer, so without it the composer has no
+   attachment path at all.
+2. The session's model declares image input. DSH checks the live model again for every
+   prompt, not only at `initialize`.
+
+`dsh-acp` computes the advertisement from the provider/model the `acp` row composes, and
+its shipped pin is `deepseek-official/deepseek-v4-flash`, which declares no image input
+even on installations whose model selector offers image models. Before answering
+Paseo's `initialize`, the transport reads the composed profile
+(`dsh --profile acp --dump-config`) and, when the child reports no image support, retries
+the same request in a child started with a `--patch` overlay that points the `acp` row at:
+
+- `DSH_ACP_PROVIDER` + `DSH_ACP_MODEL`, when both are set on the daemon; otherwise
+- the profile's own `agent-default-model`.
+
+The overlay route is kept only when the retried `initialize` really reports image support;
+otherwise the profile's route is restored, so a route that cannot help never silently
+becomes the default model. Once a route is proven, later agents start directly on it; a
+candidate that failed is skipped for ten minutes and then retried, so a gateway that was
+down during the first `initialize` does not keep the provider text-only for the rest of
+the process. `/status` reports the route in use and, when images stay off, the candidate
+that was tried.
+
+If Paseo's model selector is then switched to a text-only model, DSH refuses the image at
+prompt time. The provider answers that in chat, naming the model and pointing at `/model`
+and a fresh agent, instead of failing the turn with a raw JSON-RPC error; any other prompt
+error is still reported as an error.
+
+When the profile offers no image-capable route and no override is set, the provider stays
+text-only: the composer keeps its normal text-only surface and `/status` says why.
 
 ## Commands
 
@@ -78,7 +123,7 @@ paseo send <agent> "/permission status"
 | `/permission <mode>\|status` | re-creates the session in a child with that sandbox policy (only before the first turn) |
 | `/effort <id>\|status` | `session/set_config_option` on `reasoning_effort` |
 | `/model <provider/model>\|status` | `session/set_config_option` on `model`, matched against the advertised catalog |
-| `/status` | session id, cwd, mode, model, effort, token usage |
+| `/status` | session id, cwd, mode, model, effort, image route, token usage |
 | `/cost` | token usage (DSH does not report price over ACP) |
 | `/compact`, `/clear` | explain why ACP has no transport for them |
 | `/help` | the list above |
@@ -109,6 +154,7 @@ Environment:
 | --- | --- |
 | `DSH_BIN` | executable to run (default `dsh`) |
 | `DSH_ACP_DEFAULT_MODEL` | default model id; otherwise the provider prefers the model family that owns most of the catalog |
+| `DSH_ACP_PROVIDER` + `DSH_ACP_MODEL` | this plugin's own override for the ACP route it verifies for images (both must be set); it never edits the profile |
 | `DSH_PERMISSION_MODE` (on the daemon) | default mode for new agents (default `workspace-write`) |
 
 ## How it works
@@ -118,6 +164,7 @@ Environment:
 | `index.server.ts` | plugin entry: registers the provider |
 | `server/provider.ts` | registration (`runAcpProvider` + connector), status/installation probes, default-model discovery transformer |
 | `server/transport.ts` | `dsh acp` process supervision, ACP framing, mode rebinding, command interception, config-option sanitising |
+| `server/image-route.ts` | composed-profile route discovery, the temporary `--patch` overlay, and the verified-route cache |
 | `server/permission.ts` | the three permission modes and their `DSH_PERMISSION_MODE` values |
 | `server/commands.ts` | command inventory, parsing and handlers |
 
@@ -134,10 +181,11 @@ adds the two things they leave out:
 | transport | ACP (`dsh --profile acp`) | ACP (`dsh --profile acp`) | native provider |
 | permission modes in the UI | yes (read-only / workspace-write / full access) | no | yes (presets) |
 | composer slash commands | yes (`/permission`, `/effort`, `/model`, `/status`, `/cost`, `/compact`, `/clear`, `/help`) | no | yes (slash menu) |
+| inline images | yes, when some route in the profile declares image input (verified at `initialize`) | — | — |
 | history replay after reload | no (Paseo shows `Persistence: false`) | yes (reads DSH's session log) | yes |
 | usage / balance panel | token usage only | balance panel | yes |
 
-If you want replay, images, plan mode or steering, use one of those. If the dsh-tui
+If you want replay, plan mode or steering, use one of those. If the dsh-tui
 workflow is what you are after — choosing the sandbox per agent and driving it from the
 composer — this plugin is the small, single-purpose option.
 
@@ -149,9 +197,13 @@ composer — this plugin is the small, single-purpose option.
 - The spawned `dsh` process inherits the daemon's environment, which is how it reaches
   its own credentials; the plugin reads no credentials itself.
 - It starts one `dsh` process per agent session, restarts that process only when a
-  permission mode is chosen before the first user turn, and runs `dsh --version` when
-  Paseo asks for provider status.
-- It writes no files. Session logs stay in DSH's own storage.
+  permission mode is chosen before the first user turn or once to verify an image-capable
+  route, and runs `dsh --version` when Paseo asks for provider status.
+- It never edits DSH's configuration. It reads the composed `acp` profile with
+  `dsh --profile acp --dump-config`, and when the ACP route cannot carry images it writes
+  one small `--patch` overlay into a temporary directory (`$TMPDIR/paseo-dsh-tui-*`) and
+  passes that path to the child; the directory is removed when the plugin unloads. Session
+  logs stay in DSH's own storage.
 
 ## Known limits
 
@@ -162,6 +214,9 @@ composer — this plugin is the small, single-purpose option.
 - `/compact`, `/plan`, `/goal`, `/feedback` have no ACP transport.
 - `/effort` values follow the selected model (e.g. some routes only expose
   provider-default / low / high).
+- Image input belongs to the ACP route and the live model, not to the session: after
+  `/model` (or Paseo's model selector) picks a model without image input, image prompts are
+  refused with an explanation in chat.
 
 ## Development
 
@@ -172,6 +227,16 @@ paseo plugin install "$PWD"
 paseo plugin reload paseo-dsh-tui
 paseo plugin logs paseo-dsh-tui
 ```
+
+To check image routing end to end against your DSH installation:
+
+```sh
+paseo run --provider dsh-tui --image /path/to/screenshot.png "这张图里的数字是什么？"
+paseo send <agent> "/status"        # the images row names the ACP route in use
+```
+
+`DSH_ACP_PROVIDER`/`DSH_ACP_MODEL` override the route the transport verifies; without them
+the profile's `agent-default-model` is tried.
 
 ## License
 
