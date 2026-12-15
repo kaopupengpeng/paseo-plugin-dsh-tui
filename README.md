@@ -122,6 +122,23 @@ Environment:
 Paseo compiles the TypeScript with esbuild when the plugin loads, so the published
 package ships sources only; the plugin SDK is provided by the host.
 
+## Compared with existing DSH providers
+
+Two community plugins already bring DSH to Paseo; this one is deliberately narrower and
+adds the two things they leave out:
+
+| | this plugin | [paseo-deepseek-harness](https://github.com/geoqiao/paseo-stuff/tree/main/plugins/deepseek-harness) | [paseo-dsh](https://github.com/liuxing7954/paseo-dsh) |
+| --- | --- | --- | --- |
+| transport | ACP (`dsh --profile acp`) | ACP (`dsh --profile acp`) | native provider |
+| permission modes in the UI | yes (read-only / workspace-write / full access) | no | yes (presets) |
+| composer slash commands | yes (`/permission`, `/effort`, `/model`, `/status`, `/cost`, `/compact`, `/clear`, `/help`) | no | yes (slash menu) |
+| history replay after reload | no (Paseo shows `Persistence: false`) | yes (reads DSH's session log) | yes |
+| usage / balance panel | token usage only | balance panel | yes |
+
+If you want replay, images, plan mode or steering, use one of those. If the dsh-tui
+workflow is what you are after — choosing the sandbox per agent and driving it from the
+composer — this plugin is the small, single-purpose option.
+
 ## Known limits
 
 - Permission mode cannot change a session that already has a user turn: DSH's
