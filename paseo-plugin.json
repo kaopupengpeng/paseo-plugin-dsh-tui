@@ -1,0 +1,8 @@
+{
+  "id": "paseo-dsh-tui",
+  "name": "DSH (dsh-tui) provider",
+  "description": "Run DeepSeek Harness (dsh acp) as a Paseo provider: ACP agent with dsh-tui permission modes and slash commands.",
+  "icon": "assets/icon.png",
+  "requirements": { "paseo": ">=0.20.0" },
+  "media": []
+}

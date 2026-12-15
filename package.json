@@ -1,0 +1,46 @@
+{
+  "name": "paseo-plugin-dsh-tui",
+  "version": "0.1.0",
+  "description": "Paseo provider for DeepSeek Harness (dsh acp): permission modes and slash commands in the Paseo UI.",
+  "license": "MIT",
+  "keywords": [
+    "paseo",
+    "paseo-plugin",
+    "dsh",
+    "deepseek-harness",
+    "acp",
+    "coding-agent"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OWNER/paseo-plugin-dsh-tui.git"
+  },
+  "homepage": "https://github.com/OWNER/paseo-plugin-dsh-tui#readme",
+  "bugs": {
+    "url": "https://github.com/OWNER/paseo-plugin-dsh-tui/issues"
+  },
+  "files": [
+    "paseo-plugin.json",
+    "OVERVIEW.md",
+    "README.md",
+    "index.server.ts",
+    "server/",
+    "assets/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.20.3",
+    "@types/node": "^20.19.0",
+    "typescript": "^5.9.3",
+    "zod": "4.4.3"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
