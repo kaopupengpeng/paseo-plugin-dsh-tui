@@ -28,10 +28,21 @@ import {
   COMMANDS,
   findCommand,
   commandInventory,
+  currentModelLabel,
   parseCommandText,
   type AcpConfigOption,
   type CommandContext,
 } from "./commands";
+import {
+  imageRouteExhausted,
+  preferredImageRoute,
+  rememberImageRoute,
+  rememberImageRouteFailure,
+  resolveImageRouteCandidate,
+  routeLabel,
+  sameRoute,
+  type RouteCandidate,
+} from "./image-route";
 import { PERMISSION_MODES, defaultPermissionMode, findPermissionMode, type PermissionMode } from "./permission";
 
 interface WireMessage {
@@ -64,6 +75,29 @@ function textOfPrompt(params: Record<string, unknown> | undefined): string | nul
   }
   const block = prompt[0] as { type?: string; text?: unknown };
   return block?.type === "text" && typeof block.text === "string" ? block.text : null;
+}
+
+/** Whether a prompt carries inline images; DSH admits those only on an image-capable route. */
+function promptHasImage(params: Record<string, unknown> | undefined): boolean {
+  const prompt = params?.prompt;
+  return Array.isArray(prompt) && prompt.some((block) => (block as { type?: string } | null)?.type === "image");
+}
+
+/** The `initialize` answer's `promptCapabilities.image`, which decides Paseo's attachments. */
+function advertisesImages(response: WireMessage): boolean {
+  const capabilities = response.result?.agentCapabilities as
+    | { promptCapabilities?: { image?: unknown } }
+    | undefined;
+  return capabilities?.promptCapabilities?.image === true;
+}
+
+/** DSH's refusal for an image prompt: unadvertised connection or a text-only live model. */
+function isImageRejection(message: string): boolean {
+  return (
+    /does not declare image input/i.test(message) ||
+    /inline image prompts were not advertised/i.test(message) ||
+    /(resolved|verified) for image input/i.test(message)
+  );
 }
 
 function sanitizeOptionValue(value: unknown): unknown {
@@ -134,6 +168,16 @@ export class DshTransport {
   private busy = false;
   private turnCount = 0;
   private closed = false;
+  /** Set when the child runs behind an image-route overlay (`dsh acp --patch <file>`). */
+  private route: RouteCandidate | null = null;
+  /** What the child's `initialize` answered about inline images; null before that answer. */
+  private imageAdvertised: boolean | null = null;
+  /** The overlay route is retried at most once per connection. */
+  private imageUpgradeAttempted = false;
+  /** Client prompt ids whose prompt carried image blocks. */
+  private imagePromptIds = new Set<string | number>();
+  /** The last overlay route that failed verification, reported by `/status` when images stay off. */
+  private rejectedImageRoute: string | null = null;
   private internalId = INTERNAL_ID_BASE;
   private internalPending = new Map<number, (message: WireMessage) => void>();
   /** Client→agent requests we need the response of, keyed by request id. */
@@ -180,7 +224,12 @@ export class DshTransport {
       ...process.env,
       DSH_PERMISSION_MODE: this.mode.env,
     };
-    const child = spawn(dshBinary(), ["acp"], {
+    const args = ["acp"];
+    if (this.route !== null) {
+      // The overlay re-points the `acp` row at a route that declares image input.
+      args.push("--patch", this.route.patchPath);
+    }
+    const child = spawn(dshBinary(), args, {
       env,
       stdio: ["pipe", "pipe", "pipe"],
       cwd: this.sessionCwd ?? process.cwd(),
@@ -255,6 +304,22 @@ export class DshTransport {
       }
     }
     if (message.result !== undefined || message.error !== undefined) {
+      if (message.error !== undefined && id !== undefined && id !== null && this.imagePromptIds.has(id)) {
+        this.imagePromptIds.delete(id);
+        if (isImageRejection(message.error.message)) {
+          // ACP advertises images once per connection, DSH checks the live model again per
+          // prompt, so this is a model mismatch rather than a transport failure.
+          this.clientRequests.delete(id);
+          this.busy = false;
+          this.emitImageRejectionNotice(message.error.message);
+          this.replyResult(id, { stopReason: "end_turn" });
+          return;
+        }
+        // Any other prompt error stays a real error and is forwarded unchanged below.
+      }
+      if (message.result !== undefined && id !== undefined && id !== null) {
+        this.imagePromptIds.delete(id);
+      }
       const method = id !== undefined && id !== null ? this.clientRequests.get(id) : undefined;
       if (method !== undefined && id !== undefined && id !== null) {
         this.clientRequests.delete(id);
@@ -391,6 +456,10 @@ export class DshTransport {
     }
 
     switch (method) {
+      case "initialize": {
+        await this.handleInitialize(message);
+        return;
+      }
       case "session/new": {
         this.rememberSessionRequest(message);
         this.clientRequests.set(id, method);
@@ -418,6 +487,9 @@ export class DshTransport {
         }
         this.busy = true;
         this.turnCount += 1;
+        if (promptHasImage(message.params)) {
+          this.imagePromptIds.add(id);
+        }
         this.clientRequests.set(id, method);
         this.translateClientFrame(message);
         this.writeToChild(message);
@@ -462,11 +534,15 @@ export class DshTransport {
   }
 
   private writeToChild(message: WireMessage): void {
+    this.ensureChild();
+    this.child?.stdin.write(`${JSON.stringify(message)}\n`);
+  }
+
+  private ensureChild(): void {
     if (!this.child) {
       // First client message: bring the process up before forwarding.
       this.spawnChild();
     }
-    this.child?.stdin.write(`${JSON.stringify(message)}\n`);
   }
 
   private matchCommand(message: WireMessage): { name: string; args: string } | null {
@@ -479,6 +555,145 @@ export class DshTransport {
       return null;
     }
     return parsed;
+  }
+
+  // ── image capability ───────────────────────────────────────────────────────
+
+  /**
+   * ACP settles image support once, at `initialize`, from the profile's ACP route; Paseo's
+   * adapter turns that answer into its `prompt.image` capability, and the composer shows
+   * attachments only with it. Answering the client from a child whose route cannot carry
+   * images would leave the provider text-only for the whole connection, so the request is
+   * retried against the route this deployment means to run before the client hears back.
+   */
+  private async handleInitialize(message: WireMessage): Promise<void> {
+    const id = message.id as string | number;
+    const params = message.params ?? {};
+    if (this.route === null) {
+      // A previous connection proved this overlay route; start there instead of paying for
+      // the retry on every agent.
+      const proven = preferredImageRoute();
+      if (proven !== null) {
+        this.route = proven;
+      }
+    }
+    this.ensureChild();
+    let response = await this.internalRequest("initialize", params);
+    if (this.closed) {
+      return;
+    }
+    if (!advertisesImages(response) && !this.imageUpgradeAttempted) {
+      this.imageUpgradeAttempted = true;
+      const candidate = await resolveImageRouteCandidate();
+      if (this.closed) {
+        return;
+      }
+      if (this.route !== null) {
+        // This connection started on the overlay a previous connection proved, and it no
+        // longer advertises images: forget that route and go back to the profile's own.
+        const stale = this.route;
+        rememberImageRouteFailure(stale);
+        this.rejectedImageRoute = routeLabel(stale);
+        const alternative =
+          candidate !== null && !sameRoute(candidate, stale) && !imageRouteExhausted(candidate) ? candidate : null;
+        response =
+          alternative === null
+            ? await this.reinitializeOnProfile(params, response)
+            : await this.tryCandidateOrProfile(alternative, params, response);
+        if (this.closed) {
+          return;
+        }
+      } else if (candidate !== null && !imageRouteExhausted(candidate)) {
+        response = await this.tryCandidateOrProfile(candidate, params, response);
+        if (this.closed) {
+          return;
+        }
+      }
+    }
+    if (this.closed) {
+      return;
+    }
+    this.publishInitialize(id, response);
+  }
+
+  /**
+   * Tries the candidate inside a child started with its overlay. The candidate is kept only
+   * when `initialize` really reports image support; otherwise the profile's own route is
+   * restored, so a route that cannot help never silently becomes the default model.
+   */
+  private async tryCandidateOrProfile(
+    candidate: RouteCandidate,
+    params: Record<string, unknown>,
+    original: WireMessage,
+  ): Promise<WireMessage> {
+    try {
+      await this.stopChild();
+      this.route = candidate;
+      this.spawnChild();
+      const upgraded = await this.internalRequest("initialize", params);
+      if (this.closed) {
+        await this.stopChild();
+        return upgraded;
+      }
+      if (!upgraded.error && advertisesImages(upgraded)) {
+        rememberImageRoute(candidate);
+        this.rejectedImageRoute = null;
+        return upgraded;
+      }
+      if (!upgraded.error) {
+        // The candidate initialized fine but still has no image support; later connections
+        // skip it for the cooldown window instead of restarting twice for nothing.
+        rememberImageRouteFailure(candidate);
+        this.rejectedImageRoute = routeLabel(candidate);
+      }
+    } catch {
+      // Fall through to the profile route below.
+    }
+    return this.reinitializeOnProfile(params, original);
+  }
+
+  /** Restarts the child on the profile's route after a candidate could not carry images. */
+  private async reinitializeOnProfile(
+    params: Record<string, unknown>,
+    original: WireMessage,
+  ): Promise<WireMessage> {
+    this.route = null;
+    try {
+      await this.stopChild();
+      this.spawnChild();
+      const restored = await this.internalRequest("initialize", params);
+      if (this.closed) {
+        await this.stopChild();
+        return restored;
+      }
+      return restored.error ? original : restored;
+    } catch {
+      return original;
+    }
+  }
+
+  private publishInitialize(id: string | number, response: WireMessage): void {
+    if (response.error) {
+      this.imageAdvertised = false;
+      this.emit({ jsonrpc: "2.0", id, error: response.error });
+      return;
+    }
+    this.imageAdvertised = advertisesImages(response);
+    this.emit({ jsonrpc: "2.0", id, result: response.result ?? {} });
+  }
+
+  /**
+   * Replaces DSH's per-prompt image refusal with an explanation: the connection advertised
+   * images, the selected model does not, and `/model` is the way back.
+   */
+  private emitImageRejectionNotice(detail: string): void {
+    const model = currentModelLabel(this.configOptions);
+    this.emitAgentMessage(
+      `这一轮的图片没有送进模型（当前 model：**${model}**）：\`${detail}\`。\n\n` +
+        "ACP 只在 `initialize` 时按 ACP 路由声明一次图片能力，DSH 在每次 prompt 时还会再核对当前 model 的 inputModalities；" +
+        "切到没有声明 image 输入的 model 之后，这个会话就不能再收图。\n\n" +
+        "用 `/model` 换回声明了图片输入的 model，或者新建一个 agent。",
+    );
   }
 
   // ── permission modes ───────────────────────────────────────────────────────
@@ -611,6 +826,12 @@ export class DshTransport {
         this.readConfigOptions(response);
         this.emitConfigUpdate();
       },
+      imageSupport: () => ({
+        advertised: this.imageAdvertised,
+        route: this.route === null ? null : routeLabel(this.route),
+        source: this.route?.source ?? null,
+        attempted: this.rejectedImageRoute,
+      }),
       sessionInfo: () => ({ sessionId: this.wireSessionId, cwd: this.sessionCwd, usage: this.usage }),
     };
   }

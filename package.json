@@ -1,7 +1,7 @@
 {
   "name": "paseo-plugin-dsh-tui",
   "version": "0.1.0",
-  "description": "Paseo provider for DeepSeek Harness (dsh acp): permission modes and slash commands in the Paseo UI.",
+  "description": "Paseo provider for DeepSeek Harness (dsh acp): permission modes, slash commands and inline images in the Paseo UI.",
   "license": "MIT",
   "keywords": [
     "paseo",

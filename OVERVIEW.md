@@ -13,10 +13,18 @@ buttons, answers mode switches itself, and advertises and answers the slash comm
 
 Setup needs a separately installed `dsh` (0.2.x) on the daemon's `PATH`, or `DSH_BIN`
 pointing at it, plus Paseo 0.20.0 or later. The plugin never downloads, installs or
-updates DSH, and it does not read or write DSH's configuration. Models, reasoning
-effort and skills are whatever the `acp` profile in your DSH installation composes;
-configure them there. Setting `DSH_PERMISSION_MODE` on the daemon chooses the default
-mode for new agents.
+updates DSH, and it never edits DSH's configuration. Models, reasoning effort and skills
+are whatever the `acp` profile in your DSH installation composes; configure them there.
+Setting `DSH_PERMISSION_MODE` on the daemon chooses the default mode for new agents.
+
+Inline images work too: ACP advertises image prompts once, at `initialize`, from the route
+the `acp` row composes, and Paseo only shows attachments when that answer says yes. The
+transport reads the composed profile (`dsh --profile acp --dump-config`) and, when the
+route cannot carry images, retries `initialize` in a child started with a temporary
+`--patch` overlay that points the `acp` row at this plugin's
+`DSH_ACP_PROVIDER`/`DSH_ACP_MODEL` override or the profile's own `agent-default-model`.
+The overlay is kept only after the retry confirms image support, and `/status` reports the
+route; a failed candidate is retried after a ten-minute cooldown.
 
 The three modes are Read only (reads inside the workspace; writes and shell side
 effects are sandboxed out), Workspace write (reads and writes inside the session
@@ -26,16 +34,23 @@ approval prompts). The composer accepts `/permission`, `/effort`, `/model`, `/st
 Paseo's normal selectors, because they are DSH's own configuration options.
 
 Data and permissions: the plugin makes no network requests, sends no telemetry and
-stores nothing. Prompt text and tool results travel through the `dsh` process to the
-model route configured in that DSH installation. The spawned `dsh` process inherits
-the daemon's environment, which is how it reaches its own credentials; the plugin
-itself reads no credentials. It starts one `dsh` process per agent session, restarts
-that process only when a permission mode is chosen before the first user turn, and
-runs `dsh --version` when Paseo asks for provider status. Session logs remain in DSH's
-own storage.
+stores no prompt or session data. Prompt text, images and tool results travel through the
+`dsh` process to the model route configured in that DSH installation. The spawned `dsh`
+process inherits the daemon's environment, which is how it reaches its own credentials;
+the plugin itself reads no credentials. It starts one `dsh` process per agent session,
+restarts that process when a permission mode is chosen before the first user turn, and —
+only when the profile's ACP route cannot carry images — once more to verify an
+image-capable route (a failed verification is retried after a ten-minute cooldown). That
+verification leaves one small `--patch` file in a temporary
+directory, removed when the plugin unloads; DSH's own configuration is never modified. It
+runs `dsh --version` and `dsh --profile acp --dump-config` when it needs provider status or
+the ACP route. Session logs remain in DSH's own storage.
 
 Limitations: a permission mode cannot change once the session has a user turn, because
 DSH records the policy in the session log; the plugin reports that instead of applying
 it. DSH does not offer `session/load`, so Paseo shows `Persistence: false` and an agent
 does not reopen after a daemon or plugin restart. `/compact`, `/plan`, `/goal` and
 `/feedback` have no ACP transport. Reasoning-effort values follow the selected model.
+Image input follows the ACP route and the live model: after switching to a model without
+image input, image prompts are refused with an explanation in chat. Without an
+image-capable route anywhere in the profile, the provider stays text-only.
