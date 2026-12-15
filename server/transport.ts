@@ -44,6 +44,7 @@ import {
   type RouteCandidate,
 } from "./image-route";
 import { PERMISSION_MODES, defaultPermissionMode, findPermissionMode, type PermissionMode } from "./permission";
+import { recordSessionAlias, resolveSessionAlias } from "./session-aliases";
 
 interface WireMessage {
   jsonrpc?: "2.0";
@@ -156,7 +157,7 @@ export class DshTransport {
   private child: ChildProcessWithoutNullStreams | null = null;
   private lines: ReadlineInterface | null = null;
   private inbound: ReadableStreamDefaultController<AcpStreamMessage> | null = null;
-  private mode: PermissionMode = defaultPermissionMode();
+  private mode: PermissionMode;
   /** The session id Paseo's adapter knows; stable across re-created native sessions. */
   private wireSessionId: string | null = null;
   /** The session id the current child actually serves. */
@@ -182,7 +183,30 @@ export class DshTransport {
   private internalPending = new Map<number, (message: WireMessage) => void>();
   /** Client→agent requests we need the response of, keyed by request id. */
   private clientRequests = new Map<string | number, string>();
+  /**
+   * Session resume requests translating Paseo's `session/load` onto DSH's
+   * `session/resume`: the wire id Paseo knows and the native id actually resumed.
+   */
+  private pendingSessionResumes = new Map<string | number, { wireId: string; nativeId: string }>();
+  private readonly onNativeSessionChange?: (nativeSessionId: string) => void;
   private stderrTail = "";
+
+  constructor(
+    options: {
+      /** Permission mode requested by Paseo for this session, used before the child starts. */
+      initialMode?: string;
+      /** Called when a permission rebind switches the native DSH session id. */
+      onNativeSessionChange?: (nativeSessionId: string) => void;
+    } = {},
+  ) {
+    this.mode = findPermissionMode(options.initialMode) ?? defaultPermissionMode();
+    this.onNativeSessionChange = options.onNativeSessionChange;
+  }
+
+  /** The native DSH session id currently serving this connection, for persistence updates. */
+  currentNativeSessionId(): string | null {
+    return this.nativeSessionId;
+  }
 
   stream(): AcpStream {
     const readable = new ReadableStream<AcpStreamMessage>({
@@ -324,7 +348,7 @@ export class DshTransport {
       if (method !== undefined && id !== undefined && id !== null) {
         this.clientRequests.delete(id);
         if (method === "session/new" || method === "session/resume" || method === "session/load") {
-          this.adoptSession(method, message);
+          this.adoptSession(method, message, id);
         } else if (method === "session/set_config_option") {
           this.readConfigOptions(message);
         } else if (method === "session/prompt") {
@@ -363,7 +387,9 @@ export class DshTransport {
   }
 
   /** Records the live session and rewrites its state for the ACP adapter. */
-  private adoptSession(method: string, message: WireMessage): void {
+  private adoptSession(method: string, message: WireMessage, requestId: string | number): void {
+    const pendingResume = this.pendingSessionResumes.get(requestId);
+    this.pendingSessionResumes.delete(requestId);
     if (message.error) {
       return;
     }
@@ -376,13 +402,21 @@ export class DshTransport {
         this.turnCount = 0;
         this.usage = { used: 0, size: 0 };
       }
-    } else if (sessionId && this.nativeSessionId === null) {
-      // Reopened sessions arrive as session/load or session/resume; the id is already stable.
-      this.nativeSessionId = sessionId;
-      this.wireSessionId ??= sessionId;
-    }
-    if (method === "session/resume" || method === "session/load") {
-      return;
+    } else {
+      // Reopened sessions arrive as session/load or session/resume. DSH may answer with
+      // only configOptions, so take the ids from the request that was sent.
+      const wireId = pendingResume?.wireId ?? sessionId ?? this.wireSessionId;
+      const nativeId = pendingResume?.nativeId ?? sessionId ?? wireId;
+      if (wireId) {
+        this.wireSessionId ??= wireId;
+      }
+      if (nativeId) {
+        this.nativeSessionId = nativeId;
+      }
+      // A resumed session may already have turns. DSH's persisted policy wins, so refuse
+      // any later mode switch instead of rebinding over the restored conversation.
+      this.turnCount = Math.max(this.turnCount, 1);
+      this.busy = false;
     }
     const result = message.result ?? {};
     // DSH has no modes; publish this provider's permission modes so Paseo renders buttons
@@ -470,8 +504,29 @@ export class DshTransport {
       case "session/resume":
       case "session/load": {
         this.rememberSessionRequest(message);
+        const params = message.params ?? {};
+        const requestedId = typeof params.sessionId === "string" ? params.sessionId : undefined;
+        const resolvedId = requestedId ? resolveSessionAlias(requestedId) : undefined;
+        if (method === "session/load") {
+          // Paseo loads persisted sessions with ACP session/load; DSH implements
+          // session/resume instead. Forward the same open as DSH's resume method.
+          if (requestedId && resolvedId) {
+            this.pendingSessionResumes.set(id, { wireId: requestedId, nativeId: resolvedId });
+          }
+          this.clientRequests.set(id, method);
+          this.writeToChild({
+            jsonrpc: "2.0",
+            id,
+            method: "session/resume",
+            params: { ...params, ...(resolvedId ? { sessionId: resolvedId } : {}) },
+          });
+          return;
+        }
+        if (requestedId && resolvedId) {
+          this.pendingSessionResumes.set(id, { wireId: requestedId, nativeId: resolvedId });
+          message = { ...message, params: { ...params, sessionId: resolvedId } };
+        }
         this.clientRequests.set(id, method);
-        this.translateClientFrame(message);
         this.writeToChild(message);
         return;
       }
@@ -679,7 +734,26 @@ export class DshTransport {
       return;
     }
     this.imageAdvertised = advertisesImages(response);
-    this.emit({ jsonrpc: "2.0", id, result: response.result ?? {} });
+    const result = { ...(response.result ?? {}) };
+    const agentCapabilities = result.agentCapabilities;
+    const capabilities =
+      agentCapabilities !== null && typeof agentCapabilities === "object" && !Array.isArray(agentCapabilities)
+        ? (agentCapabilities as Record<string, unknown>)
+        : undefined;
+    const sessionCapabilities = capabilities?.sessionCapabilities;
+    const supportsResume =
+      sessionCapabilities !== null &&
+      typeof sessionCapabilities === "object" &&
+      !Array.isArray(sessionCapabilities) &&
+      (sessionCapabilities as Record<string, unknown>).resume !== undefined &&
+      (sessionCapabilities as Record<string, unknown>).resume !== null;
+    if (supportsResume && capabilities !== undefined) {
+      // Paseo's ACP adapter keys session.persistence off loadSession. DSH resumes
+      // persisted sessions through session/resume, which the transport maps session/load
+      // onto, so advertise loadSession only when the child really offers resume.
+      result.agentCapabilities = { ...capabilities, loadSession: true };
+    }
+    this.emit({ jsonrpc: "2.0", id, result });
   }
 
   /**
@@ -774,6 +848,10 @@ export class DshTransport {
       throw new Error("dsh acp session/new 没有返回 sessionId");
     }
     this.nativeSessionId = nativeId;
+    if (this.wireSessionId && this.wireSessionId !== nativeId) {
+      recordSessionAlias(this.wireSessionId, nativeId);
+    }
+    this.onNativeSessionChange?.(nativeId);
     this.readConfigOptions(created);
     for (const [configId, value] of selection) {
       const applied = await this.internalRequest("session/set_config_option", {

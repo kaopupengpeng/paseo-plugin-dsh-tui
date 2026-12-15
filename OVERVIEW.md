@@ -34,11 +34,13 @@ approval prompts). The composer accepts `/permission`, `/effort`, `/model`, `/st
 Paseo's normal selectors, because they are DSH's own configuration options.
 
 Data and permissions: the plugin makes no network requests, sends no telemetry and
-stores no prompt or session data. Prompt text, images and tool results travel through the
+stores no prompt or session data beyond a small session-id alias map under
+`~/.paseo/plugin-data/paseo-dsh-tui/session-aliases.json`. Prompt text, images and tool results travel through the
 `dsh` process to the model route configured in that DSH installation. The spawned `dsh`
 process inherits the daemon's environment, which is how it reaches its own credentials;
 the plugin itself reads no credentials. It starts one `dsh` process per agent session,
-restarts that process when a permission mode is chosen before the first user turn, and —
+restarts that process when the permission mode changes after open but before the first
+user turn, and —
 only when the profile's ACP route cannot carry images — once more to verify an
 image-capable route (a failed verification is retried after a ten-minute cooldown). That
 verification leaves one small `--patch` file in a temporary
@@ -48,8 +50,11 @@ the ACP route. Session logs remain in DSH's own storage.
 
 Limitations: a permission mode cannot change once the session has a user turn, because
 DSH records the policy in the session log; the plugin reports that instead of applying
-it. DSH does not offer `session/load`, so Paseo shows `Persistence: false` and an agent
-does not reopen after a daemon or plugin restart. `/compact`, `/plan`, `/goal` and
+it. DSH implements `session/resume` rather than `session/load`; the transport advertises
+`loadSession` and maps Paseo's `session/load` onto DSH `session/resume`. DSH does not
+replay the old transcript on resume; Paseo keeps its own persisted timeline. A
+permission-mode rebuild before the first turn keeps an old→new session-id alias under
+`~/.paseo/plugin-data/paseo-dsh-tui/session-aliases.json`. `/compact`, `/plan`, `/goal` and
 `/feedback` have no ACP transport. Reasoning-effort values follow the selected model.
 Image input follows the ACP route and the live model: after switching to a model without
 image input, image prompts are refused with an explanation in chat. Without an

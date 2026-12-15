@@ -162,9 +162,10 @@ Environment:
 | File | Role |
 | --- | --- |
 | `index.server.ts` | plugin entry: registers the provider |
-| `server/provider.ts` | registration (`runAcpProvider` + connector), status/installation probes, default-model discovery transformer |
-| `server/transport.ts` | `dsh acp` process supervision, ACP framing, mode rebinding, command interception, config-option sanitising |
+| `server/provider.ts` | registration (`runAcpProvider` + connector), per-session mode hint and persistence events, status/installation probes, default-model discovery transformer |
+| `server/transport.ts` | `dsh acp` process supervision, ACP framing, `session/load`→`session/resume` bridge, mode rebinding, command interception, config-option sanitising |
 | `server/image-route.ts` | composed-profile route discovery, the temporary `--patch` overlay, and the verified-route cache |
+| `server/session-aliases.ts` | persistent wire→native session id aliases for permission-mode rebuilds |
 | `server/permission.ts` | the three permission modes and their `DSH_PERMISSION_MODE` values |
 | `server/commands.ts` | command inventory, parsing and handlers |
 
@@ -182,7 +183,7 @@ adds the two things they leave out:
 | permission modes in the UI | yes (read-only / workspace-write / full access) | no | yes (presets) |
 | composer slash commands | yes (`/permission`, `/effort`, `/model`, `/status`, `/cost`, `/compact`, `/clear`, `/help`) | no | yes (slash menu) |
 | inline images | yes, when some route in the profile declares image input (verified at `initialize`) | — | — |
-| history replay after reload | no (Paseo shows `Persistence: false`) | yes (reads DSH's session log) | yes |
+| history replay after reload | yes (Paseo `session/load` maps to DSH `session/resume`; DSH does not replay the transcript) | yes (reads DSH's session log) | yes |
 | usage / balance panel | token usage only | balance panel | yes |
 
 If you want replay, plan mode or steering, use one of those. If the dsh-tui
@@ -191,14 +192,17 @@ composer — this plugin is the small, single-purpose option.
 
 ## Data and permissions
 
-- The plugin makes no network requests, sends no telemetry and stores nothing.
+- The plugin makes no network requests and sends no telemetry. It stores only a small
+  session-id alias map (`~/.paseo/plugin-data/paseo-dsh-tui/session-aliases.json`) so a
+  permission-mode rebind can still be resumed under the id Paseo knows.
 - Prompt text and tool results travel through the `dsh` process to the model route
   configured in that DSH installation.
 - The spawned `dsh` process inherits the daemon's environment, which is how it reaches
   its own credentials; the plugin reads no credentials itself.
-- It starts one `dsh` process per agent session, restarts that process only when a
-  permission mode is chosen before the first user turn or once to verify an image-capable
-  route, and runs `dsh --version` when Paseo asks for provider status.
+- It starts one `dsh` process per agent session, restarts that process only when the
+  permission mode changes after the session opened but before the first user turn, or
+  once to verify an image-capable route, and runs `dsh --version` when Paseo asks for
+  provider status.
 - It never edits DSH's configuration. It reads the composed `acp` profile with
   `dsh --profile acp --dump-config`, and when the ACP route cannot carry images it writes
   one small `--patch` overlay into a temporary directory (`$TMPDIR/paseo-dsh-tui-*`) and
@@ -209,8 +213,11 @@ composer — this plugin is the small, single-purpose option.
 
 - Permission mode cannot change a session that already has a user turn: DSH's
   recorded policy wins over a resumed session's environment.
-- `session/load` is not advertised, so Paseo reports `Persistence: false`; a daemon
-  or plugin restart ends the agent's runtime rather than reopening it.
+- DSH implements `session/resume`, not `session/load`; the transport advertises
+  `loadSession` and maps Paseo's `session/load` onto DSH `session/resume`. DSH does not
+  replay the old transcript on resume; Paseo keeps its own persisted timeline. Changing
+  the permission mode before the first turn re-creates the native DSH session, and the
+  old→new session id alias is kept in the map above.
 - `/compact`, `/plan`, `/goal`, `/feedback` have no ACP transport.
 - `/effort` values follow the selected model (e.g. some routes only expose
   provider-default / low / high).
