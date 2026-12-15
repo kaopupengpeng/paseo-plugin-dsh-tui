@@ -3,6 +3,13 @@
   "name": "DSH (dsh-tui) provider",
   "description": "Run DeepSeek Harness (dsh acp) as a Paseo provider: ACP agent with dsh-tui permission modes and slash commands.",
   "icon": "assets/icon.png",
-  "requirements": { "paseo": ">=0.20.0" },
-  "media": []
+  "requirements": {
+    "paseo": ">=0.20.0"
+  },
+  "translations": {
+    "zh-CN": {
+      "name": "DSH（dsh-tui）Provider",
+      "description": "把 DeepSeek Harness（dsh --profile acp）接入 Paseo：带 dsh-tui 风格的权限档位与输入框 slash 命令。"
+    }
+  }
 }

@@ -22,6 +22,7 @@
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
+    "OVERVIEW.*.md",
     "README.md",
     "index.server.ts",
     "server/",

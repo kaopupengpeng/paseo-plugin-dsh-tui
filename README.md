@@ -141,6 +141,18 @@ If you want replay, images, plan mode or steering, use one of those. If the dsh-
 workflow is what you are after — choosing the sandbox per agent and driving it from the
 composer — this plugin is the small, single-purpose option.
 
+## Data and permissions
+
+- The plugin makes no network requests, sends no telemetry and stores nothing.
+- Prompt text and tool results travel through the `dsh` process to the model route
+  configured in that DSH installation.
+- The spawned `dsh` process inherits the daemon's environment, which is how it reaches
+  its own credentials; the plugin reads no credentials itself.
+- It starts one `dsh` process per agent session, restarts that process only when a
+  permission mode is chosen before the first user turn, and runs `dsh --version` when
+  Paseo asks for provider status.
+- It writes no files. Session logs stay in DSH's own storage.
+
 ## Known limits
 
 - Permission mode cannot change a session that already has a user turn: DSH's
