@@ -25,7 +25,7 @@ plugin exists for the parts plain ACP mode cannot express:
 
 ```sh
 # straight from GitHub
-paseo plugin install git:OWNER/paseo-plugin-dsh-tui
+paseo plugin install git:kaopupengpeng/paseo-plugin-dsh-tui
 
 # or from npm (after the publish workflow ran)
 paseo plugin install npm:paseo-plugin-dsh-tui

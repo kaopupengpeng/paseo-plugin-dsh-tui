@@ -13,11 +13,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/OWNER/paseo-plugin-dsh-tui.git"
+    "url": "git+https://github.com/kaopupengpeng/paseo-plugin-dsh-tui.git"
   },
-  "homepage": "https://github.com/OWNER/paseo-plugin-dsh-tui#readme",
+  "homepage": "https://github.com/kaopupengpeng/paseo-plugin-dsh-tui#readme",
   "bugs": {
-    "url": "https://github.com/OWNER/paseo-plugin-dsh-tui/issues"
+    "url": "https://github.com/kaopupengpeng/paseo-plugin-dsh-tui/issues"
   },
   "files": [
     "paseo-plugin.json",
