@@ -15,6 +15,8 @@ Setup needs a separately installed `dsh` (0.2.x) on the daemon's `PATH`, or `DSH
 pointing at it, plus Paseo 0.20.0 or later. The plugin never downloads, installs or
 updates DSH, and it never edits DSH's configuration. Models, reasoning effort and skills
 are whatever the `acp` profile in your DSH installation composes; configure them there.
+The model catalog is refreshed in the background because the profile can change without
+the `dsh` binary changing.
 Setting `DSH_PERMISSION_MODE` on the daemon chooses the default mode for new agents.
 
 Inline images work too: ACP advertises image prompts once, at `initialize`, from the route

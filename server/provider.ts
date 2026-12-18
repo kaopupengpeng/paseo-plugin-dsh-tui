@@ -98,7 +98,11 @@ export function createDshProvider(): ProviderRegistration {
     description:
       "DeepSeek Harness (dsh acp) with dsh-tui permission modes: read-only / workspace-write / full access, /permission, /effort, /model, /status, /cost, /compact, /clear and /help in the composer, and inline images when the ACP route declares them.",
     icon: "assets/icon.svg",
-    catalogRefresh: "on_demand",
+    // The model list comes from the mutable `acp` profile (magpie and other DSH
+    // integrations rewrite its model ids). A connector-backed ACP provider has no
+    // executable for Paseo's on-demand cache fingerprint, so an on-demand cache would
+    // outlive profile changes and leave stale model options in the picker.
+    catalogRefresh: "background",
     acpOptions: {
       // The first connection may restart `dsh acp` once to verify an image-capable route
       // before answering `initialize`; Paseo's 10s default is tight for two cold starts.

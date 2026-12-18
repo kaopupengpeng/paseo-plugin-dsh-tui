@@ -70,6 +70,10 @@ Model and reasoning effort use Paseo's normal selectors. Effort is DSH's
 `reasoning_effort` config option (off / low / high / max here), so it appears as a
 thinking selector; `/effort` is the same control from the keyboard.
 
+The model list is discovered from the `acp` profile and refreshed in Paseo's background
+catalog refresh, so model changes made in DSH (for example by a gateway plugin updating
+model ids) show up without relying on an on-disk catalog cache.
+
 CLI equivalents:
 
 ```sh
