@@ -91,15 +91,32 @@ if (publish.status !== 0) {
   const tail = `${publish.stdout || ""}\n${publish.stderr || ""}`.trim().split("\n").slice(-8).join(" | ");
   bail("npm publish failed", `npm publish exited with code ${publish.status}: ${tail}`);
 }
+const pollStart = Date.now();
+const maxWaitMs = 15 * 60 * 1000;
 let verified = false;
-for (let i = 0; i < 24; i += 1) {
+let staged = false;
+while (Date.now() - pollStart < maxWaitMs) {
   const check = await fetch(`${registry}/${encodeURIComponent(name)}/${encodeURIComponent(target)}`, { headers: { accept: "application/json" } });
   if (check.ok) {
     verified = true;
     break;
   }
+  if (!staged) {
+    const meta = await fetchPublished();
+    if (meta.latest === "0.0.0-stage" || (meta.versions && meta.versions["0.0.0-stage"] && !meta.versions[target])) {
+      staged = true;
+      console.log(
+        `npm 把 ${name}@${target} 放进了 staged publishing（registry 里只有 0.0.0-stage 占位）。` +
+          `新包首次发布需要等待 npm 审核/批准生效，继续轮询；也可以在 npmjs.com → Staged Packages 或 \`npm stage list ${name}\` 查看并批准。`,
+      );
+    }
+  }
   await new Promise((resolve) => setTimeout(resolve, 5000));
 }
-if (!verified) bail("publish verification failed", `${name}@${target} 未出现在 npmjs registry`);
-console.log(`已发布 ${name}@${target}`);
+if (!verified) {
+  const waited = Math.round((Date.now() - pollStart) / 60000);
+  const hint = staged ? `；npm 仍处于 staged publishing 审核中，请在 npmjs.com 的 Staged Packages 批准（或 npm stage list ${name} / npm stage approve <stage-id>）后重跑` : "";
+  bail("publish verification failed", `${name}@${target} 未出现在 npmjs registry（已等待 ${waited} 分钟）${hint}`);
+}
+console.log(`已发布 ${name}@${target}（等待 ${Math.round((Date.now() - pollStart) / 1000)}s 后在 registry 可见）`);
 printSummary(target, "发布成功");
