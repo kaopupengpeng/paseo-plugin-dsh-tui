@@ -21,6 +21,23 @@ jobs:
           cache: npm
       - run: npm ci --include=dev
       - run: npm run typecheck
-      - run: npm publish --provenance --access public
+      - name: publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -o pipefail
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error title=NPM_TOKEN missing::secrets.NPM_TOKEN is empty"
+            exit 1
+          fi
+          whoami_out="$(npm whoami --registry https://registry.npmjs.org 2>&1)" || {
+            echo "::error title=npm whoami failed::${whoami_out//$'\n'/ }"
+            exit 1
+          }
+          echo "npm user: $whoami_out"
+          npm publish --provenance --access public 2>&1 | tee /tmp/npm-publish.log || {
+            msg="$(tail -n 8 /tmp/npm-publish.log | tr '\n' ' ')"
+            msg="${msg//$'\r'/ }"
+            echo "::error title=npm publish failed::${msg}"
+            exit 1
+          }
