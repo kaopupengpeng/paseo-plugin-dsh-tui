@@ -88,6 +88,23 @@ function usageLine(usage: { used: number; size: number }): string {
   return `context: ${usage.used.toLocaleString()} / ${usage.size.toLocaleString()} tokens (${percent}%)`;
 }
 
+function sourceLabel(source: string | null): string {
+  switch (source) {
+    case "env":
+      return "env override";
+    case "env-catalog":
+      return "env override（已从 provider 目录补回 profile 模型列表）";
+    case "agent-default-model":
+      return "agent-default-model";
+    case "agent-default-model-catalog":
+      return "agent-default-model（已从 provider 目录补回 profile 模型列表）";
+    case "profile-fallback":
+      return "profile-fallback（agent-default-model 不可用，已改用 profile 中的可用图片模型）";
+    default:
+      return source ?? "";
+  }
+}
+
 function imageLine(image: {
   advertised: boolean | null;
   route: string | null;
@@ -98,12 +115,12 @@ function imageLine(image: {
     if (image.route === null) {
       return "on — profile 的 ACP 路由本身声明了 image；会话所选 model 仍需声明 image 输入";
     }
-    const source = image.source === null ? "" : `（overlay: ${image.source}）`;
+    const source = image.source === null ? "" : `（overlay: ${sourceLabel(image.source)}）`;
     return `on — ACP 路由 \`${image.route}\`${source}；会话所选 model 仍需声明 image 输入`;
   }
   if (image.advertised === false) {
     const tried = image.attempted === null ? "" : `，\`${image.attempted}\` 也试过`;
-    return `off — profile 的 ACP 路由没有声明 image${tried}；用 DSH_ACP_PROVIDER + DSH_ACP_MODEL 指定支持图片的路由，或让 profile 的 agent-default-model 指向它`;
+    return `off — profile 的 ACP 路由没有声明 image${tried}；用 DSH_ACP_PROVIDER + DSH_ACP_MODEL 指定支持图片的路由，或让 profile 的 agent-default-model 指向模型列表里声明 image 的模型`;
   }
   return "unknown — 尚未 initialize";
 }

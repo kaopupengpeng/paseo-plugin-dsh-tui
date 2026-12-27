@@ -104,6 +104,21 @@ the same request in a child started with a `--patch` overlay that points the `ac
 - `DSH_ACP_PROVIDER` + `DSH_ACP_MODEL`, when both are set on the daemon; otherwise
 - the profile's own `agent-default-model`.
 
+If `agent-default-model` names a provider/model pair that is missing from an explicit
+`llm-pi-ai` `models` list (whether the provider lives in `llm-pi-ai.config.providers` or
+in a standalone `@deepseek-ai/dsh-llm-pi-ai/provider` row), the transport asks that
+provider's model catalog whether the model still exists and declares image input, using
+the same listing endpoints and auth headers as DSH's own pi-ai discovery. When it does,
+the temporary overlay adds the model back to the provider's `models` list (using the
+catalog's context window, output limit, and reasoning levels) and uses it. A provider's
+`defaultInput` also counts as image support when a model entry omits `input`. When the
+named model is stale or text-only, the overlay falls back to an image-capable model
+already declared by the profile, so a renamed gateway model does not leave the provider
+permanently text-only. Providers that inherit DSH's installed pi-ai catalog (no explicit
+`models` list) are left alone, because writing a one-model list would replace the whole
+catalog. The `/status` images row names the source (`agent-default-model`,
+`agent-default-model-catalog`, or `profile-fallback`).
+
 The overlay route is kept only when the retried `initialize` really reports image support;
 otherwise the profile's route is restored, so a route that cannot help never silently
 becomes the default model. Once a route is proven, later agents start directly on it; a
@@ -170,7 +185,7 @@ Environment:
 | `index.server.ts` | plugin entry: registers the provider |
 | `server/provider.ts` | registration (`runAcpProvider` + connector), per-session mode hint and persistence events, status/installation probes, default-model discovery transformer |
 | `server/transport.ts` | `dsh acp` process supervision, ACP framing, `session/load`→`session/resume` bridge, mode rebinding, command interception, config-option sanitising |
-| `server/image-route.ts` | composed-profile route discovery, the temporary `--patch` overlay, and the verified-route memory |
+| `server/image-route.ts` | composed-profile route discovery, provider-catalog self-healing, the temporary `--patch` overlay, and the verified-route memory |
 | `server/session-aliases.ts` | persistent wire→native session id aliases for permission-mode rebuilds |
 | `server/permission.ts` | the three permission modes and their `DSH_PERMISSION_MODE` values |
 | `server/commands.ts` | command inventory, parsing and handlers |
@@ -198,13 +213,21 @@ composer — this plugin is the small, single-purpose option.
 
 ## Data and permissions
 
-- The plugin makes no network requests and sends no telemetry. It stores only a small
-  session-id alias map (`~/.paseo/plugin-data/paseo-dsh-tui/session-aliases.json`) so a
-  permission-mode rebind can still be resumed under the id Paseo knows.
+- The plugin sends no telemetry. It stores only a small session-id alias map
+  (`~/.paseo/plugin-data/paseo-dsh-tui/session-aliases.json`) so a permission-mode rebind
+  can still be resumed under the id Paseo knows.
+- The plugin normally makes no network requests. Only when `agent-default-model` is
+  missing from an explicit provider model list does it request that provider's model
+  catalog (using DSH's protocol-specific listing endpoint) to check whether the model still
+  exists and supports images.
 - Prompt text and tool results travel through the `dsh` process to the model route
   configured in that DSH installation.
 - The spawned `dsh` process inherits the daemon's environment, which is how it reaches
-  its own credentials; the plugin reads no credentials itself.
+  its own credentials. For the optional catalog check above, the plugin reads the
+  provider's `apiKeyEnv` from the daemon environment or `$DSH_HOME/.env` / the daemon
+  working directory's `.env` to authenticate that request; the key is never logged or
+  persisted.
+  The temporary overlay is written with mode 0600 and removed when the plugin unloads.
 - It starts one `dsh` process per agent session, restarts that process only when the
   permission mode changes after the session opened but before the first user turn, or
   once to verify an image-capable route, and runs `dsh --version` when Paseo asks for
@@ -249,7 +272,10 @@ paseo send <agent> "/status"        # the images row names the ACP route in use
 ```
 
 `DSH_ACP_PROVIDER`/`DSH_ACP_MODEL` override the route the transport verifies; without them
-the profile's `agent-default-model` is tried.
+the profile's `agent-default-model` is tried. If that model is missing from an explicit
+provider model list, the plugin checks the provider's model catalog (using DSH's listing
+endpoint) and falls back to an image-capable model already declared by the profile when
+the named model is stale. Providers that inherit DSH's installed catalog are left alone.
 
 ## License
 
