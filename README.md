@@ -109,8 +109,10 @@ otherwise the profile's route is restored, so a route that cannot help never sil
 becomes the default model. Once a route is proven, later agents start directly on it; a
 candidate that failed is skipped for ten minutes and then retried, so a gateway that was
 down during the first `initialize` does not keep the provider text-only for the rest of
-the process. `/status` reports the route in use and, when images stay off, the candidate
-that was tried.
+the process. The composed profile is read again for every verification instead of being
+cached for the plugin's lifetime, so changing `agent-default-model` (or the provider that
+owns its model) is picked up on the next connection without reloading the plugin.
+`/status` reports the route in use and, when images stay off, the candidate that was tried.
 
 If Paseo's model selector is then switched to a text-only model, DSH refuses the image at
 prompt time. The provider answers that in chat, naming the model and pointing at `/model`
@@ -168,7 +170,7 @@ Environment:
 | `index.server.ts` | plugin entry: registers the provider |
 | `server/provider.ts` | registration (`runAcpProvider` + connector), per-session mode hint and persistence events, status/installation probes, default-model discovery transformer |
 | `server/transport.ts` | `dsh acp` process supervision, ACP framing, `session/load`→`session/resume` bridge, mode rebinding, command interception, config-option sanitising |
-| `server/image-route.ts` | composed-profile route discovery, the temporary `--patch` overlay, and the verified-route cache |
+| `server/image-route.ts` | composed-profile route discovery, the temporary `--patch` overlay, and the verified-route memory |
 | `server/session-aliases.ts` | persistent wire→native session id aliases for permission-mode rebuilds |
 | `server/permission.ts` | the three permission modes and their `DSH_PERMISSION_MODE` values |
 | `server/commands.ts` | command inventory, parsing and handlers |

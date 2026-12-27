@@ -26,7 +26,9 @@ route cannot carry images, retries `initialize` in a child started with a tempor
 `--patch` overlay that points the `acp` row at this plugin's
 `DSH_ACP_PROVIDER`/`DSH_ACP_MODEL` override or the profile's own `agent-default-model`.
 The overlay is kept only after the retry confirms image support, and `/status` reports the
-route; a failed candidate is retried after a ten-minute cooldown.
+route; a failed candidate is retried after a ten-minute cooldown. The composed profile is
+read fresh for each verification, so a later change to `agent-default-model` or its
+provider takes effect on the next connection without reloading the plugin.
 
 The three modes are Read only (reads inside the workspace; writes and shell side
 effects are sandboxed out), Workspace write (reads and writes inside the session

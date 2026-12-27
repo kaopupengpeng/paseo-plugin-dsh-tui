@@ -18,8 +18,9 @@ Paseo 通过 ACP 与 `dsh` 进程通信。插件负责这个子进程：启动 `
 组合后的 profile（`dsh --profile acp --dump-config`），在该路由不支持图片时，用临时
 `--patch` overlay 把 `acp` 行指向本插件自己的 `DSH_ACP_PROVIDER`/`DSH_ACP_MODEL` 覆盖，
 或 profile 自己的 `agent-default-model`，并重新 `initialize` 一次；只有重试确实声明了
-图片能力才保留该 overlay。`/status` 会显示当前使用的路由；验证失败的候选会冷却十分钟
-后再重试。
+图片能力才保留该 overlay。每次验证都会重新读一遍组合后的 profile（不按进程缓存），
+所以之后改动 `agent-default-model` 或它所在的 provider，会在下一次连接时直接生效，
+不需要重载插件。`/status` 会显示当前使用的路由；验证失败的候选会冷却十分钟后再重试。
 
 三档权限分别是：只读（工作区内可读，写操作与 shell 副作用被沙箱拦住）、工作区写入
 （会话工作区内可读写，越权时走审批）、完全访问（无文件系统沙箱、无审批提示）。输入框

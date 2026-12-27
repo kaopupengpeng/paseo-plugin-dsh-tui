@@ -132,25 +132,19 @@ async function dumpProfile(): Promise<string | null> {
   }
 }
 
-const routesCache = new Map<string, Promise<ProfileRoutes | null>>();
-
-/** Composed profile routes, read once per executable and DSH home. */
-export function readProfileRoutes(): Promise<ProfileRoutes | null> {
-  const key = `${dshBinary()}|${process.env.DSH_HOME ?? ""}`;
-  let cached = routesCache.get(key);
-  if (!cached) {
-    cached = dumpProfile().then((dump) => {
-      if (dump === null) {
-        // Do not cache a failed dump: a transient crash or timeout must not keep this
-        // process from reading the profile again for the next connection.
-        routesCache.delete(key);
-        return null;
-      }
-      return parseProfileRoutes(dump);
-    });
-    routesCache.set(key, cached);
-  }
-  return cached;
+/**
+ * Composed profile routes, dumped fresh on every call.
+ *
+ * The profile is mutable while the daemon runs: magpie and other integrations rewrite
+ * `agent-default-model` and the provider model lists (for example, after a model id moves
+ * to another provider). A dump cached for the process lifetime would keep pointing
+ * verification at a route that no longer exists and hide the profile's current route from
+ * every later connection until the plugin is reloaded. `--dump-config` neither starts the
+ * app nor imports settings, and only runs when the current route reports no image support.
+ */
+export async function readProfileRoutes(): Promise<ProfileRoutes | null> {
+  const dump = await dumpProfile();
+  return dump === null ? null : parseProfileRoutes(dump);
 }
 
 function envRoute(): AcpRoute | null {
